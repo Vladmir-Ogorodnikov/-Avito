@@ -16,8 +16,21 @@ from avito_price.extract import find_candidates
 _TOKEN_RE = re.compile(r"\S+")
 # Внутри диапазона нужно уметь отдельно рассмотреть обе границы: 45–50 -> 45, 50.
 _DIGIT_RE = re.compile(r"\d+(?:[.,’']\d+)*")
-
-
+_NEGATIVE_RE = re.compile(
+    r"не готов|не готова|не готово|не могу|не потяну|не подходит|не устраивает|"
+    r"не интерес|неинтерес|дорого|мало|откажусь|не буду",
+    re.IGNORECASE,
+)
+_ACCEPT_RE = re.compile(
+    r"готов|могу|предлагаю|предложу|предлагает|бюджет|максимум|в пределах|"
+    r"заберу|куплю|приобрел|приобрету|возьму|ближе к|не более|не больше",
+    re.IGNORECASE,
+)
+_DIMENSION_RE = re.compile(
+    r"\d\s*[xх×]\s*\d|размер|ширин|высот|площад|соток|см\b|мм\b|м²|кв\.? м|"
+    r"гб\b|л\.?с\.?\b|пробег|\b20\d{2}\s*г",
+    re.IGNORECASE,
+)
 @dataclass(frozen=True)
 class PriceCandidate:
     """Один возможный ответ с контекстом исходного сообщения."""
@@ -34,9 +47,29 @@ class PriceCandidate:
 
     def as_document(self) -> str:
         """Текстовые признаки, из которых модель учится выбирать цену."""
+        local_text = f"{self.left_context[-55:]} {self.raw_text} {self.right_context[:55]}"
+        found_amounts = find_candidates(self.raw_text)
+        covered = [False] * len(self.raw_text)
+        for amount in found_amounts:
+            start = int(amount["start_char"])
+            end = int(amount["end_char"])
+            for position in range(max(0, start), min(len(covered), end)):
+                covered[position] = True
+        extra_words = any(
+            char.isalpha() and not covered[position]
+            for position, char in enumerate(self.raw_text)
+        )
+        flags = [
+            "PRICE_NEGATION" if _NEGATIVE_RE.search(local_text) else "NO_PRICE_NEGATION",
+            "PRICE_ACCEPTANCE" if _ACCEPT_RE.search(local_text) else "NO_PRICE_ACCEPTANCE",
+            "EXTRA_WORDS_IN_OUTPUT" if extra_words else "CLEAN_PRICE_SPAN",
+            "DIMENSION_OR_ATTRIBUTE" if _DIMENSION_RE.search(local_text) else "NO_DIMENSION_HINT",
+            "LEADING_PUNCTUATION" if self.raw_text[:1] in ",;:!?" else "CLEAN_START",
+        ]
         return (
             f"VERTICAL {self.vertical} CANDIDATE {self.raw_text} "
-            f"LEFT {self.left_context[-55:]} RIGHT {self.right_context[:55]}"
+            f"LEFT {self.left_context[-55:]} RIGHT {self.right_context[:55]} "
+            f"{' '.join(flags)}"
         )
 
 
@@ -85,7 +118,7 @@ def _candidate_spans(text: str) -> list[tuple[int, int]]:
         base_tokens = _token_indexes(tokens, base_start, base_end)
         if base_tokens is None:
             continue
-        first_token, last_token = base_tokens
+        _, last_token = base_tokens
 
         # Начинаем варианты с каждого числа внутри базового совпадения.
         cores = [(base_start, base_end)]

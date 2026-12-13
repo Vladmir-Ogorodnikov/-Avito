@@ -26,6 +26,18 @@ class CandidateModelingTests(unittest.TestCase):
         self.assertIn("12 тысяч", raw_texts)
         self.assertIn("максимум 12 тысяч", raw_texts)
 
+    def test_negation_and_extra_words_are_marked(self):
+        messages = [{"side": False, "text": "За 4000 не готов. За 3000 заберу."}]
+        candidates = make_candidates("010", "Goods", messages)
+        rejected = next(candidate for candidate in candidates if candidate.raw_text == "4000")
+        accepted = next(candidate for candidate in candidates if candidate.raw_text == "3000")
+        self.assertIn("PRICE_NEGATION", rejected.as_document())
+        self.assertIn("PRICE_ACCEPTANCE", accepted.as_document())
+
+        extra = make_candidates("011", "Goods", [{"side": False, "text": "За 60 сегодня заберу"}])
+        long_candidate = next(candidate for candidate in extra if candidate.raw_text == "60 сегодня")
+        self.assertIn("EXTRA_WORDS_IN_OUTPUT", long_candidate.as_document())
+
 
 if __name__ == "__main__":
     unittest.main()
